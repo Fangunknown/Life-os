@@ -716,36 +716,96 @@ function vPrefs() {
     <label for="jvKey">Groq API key</label><input id="jvKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${jp.key ? 'Saved – ends in ' + esc(jp.key.slice(-4)) : 'Paste your key (starts with gsk_)'}">
     <p class="mute small" style="margin-top:6px">Saved only on this device. It never goes into backups or onto GitHub.${jp.model ? ' Using ' + esc(jp.model) + '.' : ''}</p>
     <div class="row wrap" style="margin-top:12px"><button class="btn" type="submit">Save key</button>${jp.key ? '<button class="btn gl" type="button" data-act="jvTest">Test Atlas</button><button class="btn gl" type="button" data-act="jvKeyDel">Remove key</button>' : ''}</div>
-    <label class="chkl" for="jvSpk"><input type="checkbox" id="jvSpk" ${jp.speak ? 'checked' : ''}>Speak answers out loud</label>
-    <label for="jvVoice">Voice</label><select id="jvVoice">${voiceOpts()}</select>
+    <label class="chkl" for="jvSpk"><input type="checkbox" id="jvSpk" ${jp.speak ? 'checked' : ''}>Talk back (speak answers out loud)</label>
+    <p class="lb">Voice style</p><div class="seg">${radio('ttsMode', 'natural', 'Natural (Groq)', jp.tts !== 'device')}${radio('ttsMode', 'device', 'iPhone / iPad voice', jp.tts === 'device')}</div>
+    <div class="two"><div><label for="gVoice">Natural voice</label><select id="gVoice">${GVOICES.map(([v, l]) => `<option value="${v}"${(jp.gvoice || 'troy') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></div><div><label for="jvVoice">Device voice</label><select id="jvVoice">${voiceOpts()}</select></div></div>
+    <button class="btn gl" type="button" data-act="vPrev" style="margin-top:14px">${ic('speaker', 18)}Hear it</button>
+    <p class="mute small" style="margin-top:10px">Natural sounds most human and uses your free Groq key; if it’s busy, Atlas switches to the device voice. For a better device voice, download a Premium one: Settings › Accessibility › Spoken Content › Voices › English.</p>
    </form></section>
   </div></div>`;
 }
 
 /* ---------- Atlas ---------- */
 const API = 'https://api.groq.com/openai/v1', JK = 'omar-atlas';
-const jp = {key: '', speak: true, voice: '', model: ''};
+const jp = {key: '', speak: true, voice: '', model: '', tts: 'natural', gvoice: 'troy'};
 try { Object.assign(jp, JSON.parse(localStorage.getItem(JK) || '{}')); } catch (e) {}
 const saveJP = () => { try { localStorage.setItem(JK, JSON.stringify(jp)); } catch (e) {} };
 const jv = {msgs: [], state: 'idle'}, convo = [], jvUndo = {};
-const JST = {idle: 'Tap the mic and talk, or type below', listening: 'Listening… tap the red button when you’re done', hearing: 'Getting your words…', thinking: 'Thinking…', speaking: 'Speaking…'};
+const JST = {get idle() { return jp.speak ? 'Tap the mic and talk, or type below' : 'Tap the mic and talk – I’ll answer in text'; }, listening: 'Listening… tap the red button when you’re done', hearing: 'Getting your words…', thinking: 'Thinking…', speaking: 'Speaking…'};
 const SUGJ = ['How much did I spend this week?', 'What’s on tomorrow?', 'How many hours did I study this week?', 'I spent 20 cash on lunch', 'Add gym tomorrow at 6pm', 'Search GitHub for a habit tracker'];
 let voicesCache = [];
 const loadVoices = () => { try { voicesCache = (window.speechSynthesis ? speechSynthesis.getVoices() : []).filter(v => /^en/i.test(v.lang)); } catch (e) { voicesCache = []; } return voicesCache; };
 if (window.speechSynthesis) { loadVoices(); speechSynthesis.onvoiceschanged = () => { loadVoices(); if (view === 'prefs') render(); }; }
-function pickVoice() { const v = loadVoices(); return v.find(x => x.name === jp.voice) || v.find(x => /daniel/i.test(x.name)) || v.find(x => /arthur|oliver/i.test(x.name)) || v.find(x => /en-GB/i.test(x.lang)) || v[0] || null; }
+const hiQ = x => /premium|enhanced|neural/i.test(x.name + ' ' + x.voiceURI);
+function pickVoice() { const v = loadVoices(); return v.find(x => x.name === jp.voice) || v.find(x => hiQ(x) && /en-GB/i.test(x.lang)) || v.find(hiQ) || v.find(x => /daniel/i.test(x.name)) || v.find(x => /en-GB/i.test(x.lang)) || v[0] || null; }
 const voiceOpts = () => { const v = loadVoices(), cur = pickVoice(); return v.length ? v.map(x => `<option value="${esc(x.name)}"${cur && cur.name === x.name ? ' selected' : ''}>${esc(x.name)} (${esc(x.lang)})</option>`).join('') : '<option>Default voice</option>'; };
 let unlocked = false;
-function unlockSpeech() { if (unlocked || !window.speechSynthesis) return; try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) {} unlocked = true; }
-function say(text, force) {
-  if ((!jp.speak && !force) || !window.speechSynthesis) return;
+const GVOICES = [['troy', 'Troy (male)'], ['austin', 'Austin (male)'], ['daniel', 'Daniel (male)'], ['autumn', 'Autumn (female)'], ['diana', 'Diana (female)'], ['hannah', 'Hannah (female)']];
+let actx = null, curSrc = null, curAud = null, sayToken = 0, ttsWarned = false;
+function unlockSpeech() {
+  if (!unlocked && window.speechSynthesis) { try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) {} unlocked = true; }
+  try { if (!actx) { const AC = window.AudioContext || window.webkitAudioContext; if (AC) actx = new AC(); } if (actx) { if (actx.state !== 'running') actx.resume().catch(() => {}); const b = actx.createBuffer(1, 1, 22050), s = actx.createBufferSource(); s.buffer = b; s.connect(actx.destination); s.start(0); } } catch (e) {}
+}
+function stopSpeech() {
+  sayToken++;
+  try { if (curSrc) curSrc.stop(); } catch (e) {} try { if (curAud) curAud.pause(); } catch (e) {} curSrc = curAud = null;
+  try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) {}
+  if (jv.state === 'speaking') jvState('idle');
+}
+function speechParts(text) {
+  const clean = String(text).replace(/[*#_`>~]/g, '').replace(/\s+/g, ' ').trim(), out = []; let cur = '';
+  for (let s of clean.match(/[^.!?]+[.!?]+["')\]]*|[^.!?]+$/g) || [clean]) {
+    s = s.trim();
+    while (s.length > 190) { let cut = s.lastIndexOf(', ', 190); if (cut < 60) cut = s.lastIndexOf(' ', 190); if (cut < 1) cut = 190; if (cur) { out.push(cur); cur = ''; } out.push(s.slice(0, cut + 1).trim()); s = s.slice(cut + 1).trim(); }
+    if (!s) continue; if ((cur + ' ' + s).trim().length <= 190) cur = (cur + ' ' + s).trim(); else { if (cur) out.push(cur); cur = s; }
+  }
+  if (cur) out.push(cur); return out.filter(Boolean);
+}
+async function ttsFetch(t) {
+  const r = await fetch(API + '/audio/speech', {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + jp.key}, body: JSON.stringify({model: 'canopylabs/orpheus-v1-english', voice: jp.gvoice || 'troy', input: t, response_format: 'wav'})});
+  if (!r.ok) { const b = await r.text().catch(() => ''); throw new Error(/terms/i.test(b) ? 'terms' : r.status === 429 ? 'limit' : r.status === 401 ? 'key' : 'tts ' + r.status); }
+  return r.arrayBuffer();
+}
+function playBuf(ab, token) {
+  return new Promise(async (res, rej) => {
+    if (token !== sayToken) return res();
+    try { if (actx) { if (actx.state !== 'running') await actx.resume(); const buf = await actx.decodeAudioData(ab.slice(0)); if (token !== sayToken) return res(); const s = actx.createBufferSource(); s.buffer = buf; s.connect(actx.destination); s.onended = () => res(); curSrc = s; s.start(0); return; } } catch (e) {}
+    try { const a = new Audio(URL.createObjectURL(new Blob([ab], {type: 'audio/wav'}))); curAud = a; a.onended = () => res(); a.onerror = () => rej(new Error('play')); await a.play(); } catch (e) { rej(e); }
+  });
+}
+async function sayNatural(text, token) {
+  const parts = speechParts(text); if (!parts.length) return;
+  let next = ttsFetch(parts[0]);
+  for (let i = 0; i < parts.length; i++) {
+    const ab = await next; if (token !== sayToken) return;
+    next = i + 1 < parts.length ? ttsFetch(parts[i + 1]) : null; if (next) next.catch(() => {});
+    if (i === 0) jvState('speaking');
+    await playBuf(ab, token); if (token !== sayToken) return;
+  }
+  if (jv.state === 'speaking') jvState('idle');
+}
+function sayDevice(text, token) {
+  if (!window.speechSynthesis) return;
   try {
-    speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(String(text).replace(/[*#_`>~]/g, '').replace(/\s+/g, ' ').trim()), v = pickVoice();
-    if (v) { u.voice = v; u.lang = v.lang; } u.rate = 1.03;
-    u.onstart = () => jvState('speaking'); u.onend = u.onerror = () => { if (jv.state === 'speaking') jvState('idle'); };
+    if (v) { u.voice = v; u.lang = v.lang; } u.rate = 1;
+    u.onstart = () => { if (token === sayToken) jvState('speaking'); }; u.onend = u.onerror = () => { if (token === sayToken && jv.state === 'speaking') jvState('idle'); };
     speechSynthesis.speak(u);
   } catch (e) {}
+}
+function say(text, force) {
+  if (!jp.speak && !force) return;
+  stopSpeech(); const token = ++sayToken;
+  if (jp.tts !== 'device' && jp.key && !inClaude) {
+    sayNatural(text, token).catch(e => {
+      if (token !== sayToken) return; const m = String(e && e.message || e);
+      if (m === 'terms' && !ttsWarned) { ttsWarned = true; jvAdd('assistant', 'To use the natural voice, Groq needs you to accept its voice terms once. Open the link below, choose the Orpheus English model and accept. I’ll use the iPhone voice until then.', {links: [{title: 'Accept Groq voice terms', url: 'https://console.groq.com/playground?model=canopylabs/orpheus-v1-english'}]}); }
+      else if (m === 'limit') toast('Natural voice limit reached – using the iPhone voice for now');
+      sayDevice(text, token);
+    });
+    return;
+  }
+  sayDevice(text, token);
 }
 function jvState(s) {
   jv.state = s; if (view !== 'atlas') return;
@@ -782,7 +842,7 @@ async function transcribe(blob) {
 const errText = e => { const m = String(e && e.message || e); return m === 'key' ? 'Groq didn’t accept your key. Check it in Settings › Atlas.' : m === 'limit' ? 'I’ve hit Groq’s free limit for the moment. Try again in a minute.' : /fetch|network|load failed/i.test(m) ? 'I couldn’t reach Groq from here. Check your internet. If it keeps happening, tell Claude “Atlas can’t reach Groq”.' : 'Something went wrong (' + m + '). Try again.'; };
 let rec = null, recTimer = 0;
 async function micToggle() {
-  unlockSpeech();
+  unlockSpeech(); if (!(rec && rec.state === 'recording')) stopSpeech();
   if (rec && rec.state === 'recording') { rec.stop(); return; }
   if (!jp.key) { jvAdd('assistant', 'Add your Groq key in Settings › Atlas first, then I can listen.', {err: true}); return; }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) { jvAdd('assistant', 'Voice isn’t available here. Type instead, or use the mic on your keyboard.', {err: true}); return; }
@@ -898,7 +958,7 @@ async function runTool(name, a, links, acts) {
 let busy = false;
 async function ask(text) {
   text = String(text || '').trim(); if (!text || busy) return;
-  unlockSpeech();
+  unlockSpeech(); stopSpeech();
   if (!jp.key) { jvAdd('user', text); jvAdd('assistant', 'Add your Groq key in Settings › Atlas first, then ask me again.', {err: true}); return; }
   busy = true; jvAdd('user', text); jvState('thinking');
   convo.push({role: 'user', content: text}); while (convo.length > 12) convo.shift();
@@ -922,7 +982,7 @@ async function ask(text) {
 function vAtlas() {
   const msg = (m, i) => m.role === 'user' ? `<div class="mu">${esc(m.text)}</div>` : `<div class="ma${m.err ? ' er' : ''}"><p>${esc(m.text)}</p>${m.acts.map(a => `<div class="ach">${ic('check', 16)}<span>${esc(a.text)}</span>${a.undone ? '<span>· undone</span>' : jvUndo[a.id] ? `<button class="lnk small" data-act="jvUndo" data-id="${a.id}" style="min-height:32px;padding:0">Undo</button>` : ''}</div>`).join('')}${m.links.filter(l => /^https:\/\//.test(l.url)).map(l => `<a class="lc" href="${esc(l.url)}" target="_blank" rel="noopener">${ic('link', 16)}<span>${esc(l.title)}</span></a>`).join('')}${m.err ? '' : `<button class="lnk small" data-act="jvSay" data-i="${i}" style="min-height:32px;padding:0;color:#BDBAB3">${ic('speaker', 16)}Play</button>`}</div>`;
   return `<div class="in">
-  <header class="hd"><div><p class="mute">Talk or type. I know your money, study, calendar and habits.</p><h1>Atlas</h1></div><div class="row wrap"><button class="tag" data-act="jvSpeak" aria-pressed="${jp.speak}" style="border:0;min-height:44px;padding:0 14px">${ic('speaker', 16)}${jp.speak ? 'Voice on' : 'Voice off'}</button>${jv.msgs.length ? '<button class="tag" data-act="jvClear" style="border:0;min-height:44px;padding:0 14px">New chat</button>' : ''}<button class="ib" data-act="quick" aria-label="Quick add">${ic('plus', 20)}</button></div></header>
+  <header class="hd"><div><p class="mute">Talk or type. I know your money, study, calendar and habits.</p><h1>Atlas</h1></div><div class="row wrap"><div class="pills" role="group" aria-label="How Atlas answers"><button data-act="jvMode" data-v="voice" aria-pressed="${jp.speak}" style="height:44px">${ic('speaker', 16)}&nbsp;Voice</button><button data-act="jvMode" data-v="text" aria-pressed="${!jp.speak}" style="height:44px">Text only</button></div>${jv.msgs.length ? '<button class="tag" data-act="jvClear" style="border:0;min-height:44px;padding:0 14px">New chat</button>' : ''}<button class="ib" data-act="quick" aria-label="Quick add">${ic('plus', 20)}</button></div></header>
   <div class="jvo ${jv.state}" aria-hidden="true"><div class="o1"><div class="o2"><div class="o3"><span></span></div></div></div></div>
   <p class="jvs" id="jvs" role="status" style="margin:-8px 0 18px">${JST[jv.state] || ''}</p>
   ${inClaude ? '<p class="mute small" style="text-align:center;margin-bottom:14px">This Claude preview can’t reach Groq. Atlas works in your own app on GitHub.</p>' : ''}
@@ -1268,8 +1328,9 @@ document.addEventListener('click', e => {
   else if (a === 'jvMic') micToggle();
   else if (a === 'jvAsk') ask(d.q);
   else if (a === 'jvSay') { const m = jv.msgs[+d.i]; if (m) { unlockSpeech(); say(m.text, true); } }
-  else if (a === 'jvSpeak') { jp.speak = !jp.speak; saveJP(); if (!jp.speak && window.speechSynthesis) speechSynthesis.cancel(); render(); }
-  else if (a === 'jvClear') { jv.msgs = []; convo.length = 0; if (window.speechSynthesis) speechSynthesis.cancel(); jvState('idle'); render(); }
+  else if (a === 'jvSpeak' || a === 'jvMode') { jp.speak = a === 'jvMode' ? d.v === 'voice' : !jp.speak; saveJP(); if (!jp.speak) stopSpeech(); else unlockSpeech(); render(); }
+  else if (a === 'vPrev') { unlockSpeech(); say('Hi ' + ((S.set && S.set.name) || 'Omar') + ', this is Atlas. How does this voice sound to you?', true); }
+  else if (a === 'jvClear') { jv.msgs = []; convo.length = 0; stopSpeech(); jvState('idle'); render(); }
   else if (a === 'jvUndo') { const f = jvUndo[d.id]; if (f) { f(); delete jvUndo[d.id]; jv.msgs.forEach(m => (m.acts || []).forEach(x => { if (x.id === d.id) x.undone = true; })); render(); toast('Undone'); } }
   else if (a === 'jvKeyDel') { jp.key = ''; jp.model = ''; saveJP(); render(); toast('Key removed'); }
   else if (a === 'jvTest') { unlockSpeech(); toast('Testing…'); pickModel(true).then(m => chat([{role: 'user', content: 'Reply with: Atlas online.'}]).then(() => { toast('Atlas is connected (' + m + ')'); say('Atlas online. Good to meet you, ' + ((S.set && S.set.name) || 'Omar') + '.', true); render(); })).catch(e => toast(errText(e))); }
@@ -1289,7 +1350,9 @@ const SUBS = {jvF: f => { const i = $('#jvIn'), t = i.value; i.value = ''; i.blu
 document.addEventListener('submit', e => { const fn = SUBS[e.target.id]; if (fn) { e.preventDefault(); fn(e.target); } });
 document.addEventListener('change', e => {
   if (e.target.id === 'jvSpk') { jp.speak = e.target.checked; saveJP(); }
-  if (e.target.id === 'jvVoice' && e.target.value !== 'Default voice') { jp.voice = e.target.value; saveJP(); unlockSpeech(); say('Hello ' + ((S.set && S.set.name) || 'Omar') + ', Atlas here.', true); }
+  if (e.target.id === 'jvVoice' && e.target.value !== 'Default voice') { jp.voice = e.target.value; jp.tts = 'device'; saveJP(); unlockSpeech(); e.target.blur(); render(); say('Hello ' + ((S.set && S.set.name) || 'Omar') + ', Atlas here.', true); }
+  if (e.target.id === 'gVoice') { jp.gvoice = e.target.value; jp.tts = 'natural'; saveJP(); unlockSpeech(); e.target.blur(); render(); say('Hello ' + ((S.set && S.set.name) || 'Omar') + ', Atlas here.', true); }
+  if (e.target.name === 'ttsMode') { jp.tts = e.target.value; saveJP(); e.target.blur(); render(); }
 });
 sh.addEventListener('change', e => {
   if (e.target.name === 'ty') { const f = $('#txF'), acct = f.querySelector('input[name=acct]:checked, input[name=from]:checked'); $('#txMore').innerHTML = txMore(e.target.value, {acct: acct ? acct.value : 'cash', to: 'save'}); }
