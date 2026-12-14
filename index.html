@@ -720,7 +720,7 @@ function vPrefs() {
     <p class="lb">Voice style</p><div class="seg">${radio('ttsMode', 'natural', 'Natural (Groq)', jp.tts !== 'device')}${radio('ttsMode', 'device', 'iPhone / iPad voice', jp.tts === 'device')}</div>
     <div class="two"><div><label for="gVoice">Natural voice</label><select id="gVoice">${GVOICES.map(([v, l]) => `<option value="${v}"${(jp.gvoice || 'troy') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></div><div><label for="jvVoice">Device voice</label><select id="jvVoice">${voiceOpts()}</select></div></div>
     <button class="btn gl" type="button" data-act="vPrev" style="margin-top:14px">${ic('speaker', 18)}Hear it</button>
-    <p class="mute small" style="margin-top:10px">Natural sounds most human and uses your free Groq key; if it’s busy, Atlas switches to the device voice. For a better device voice, download a Premium one: Settings › Accessibility › Spoken Content › Voices › English.</p>
+    <p class="mute small" style="margin-top:10px">Natural sounds most human and uses your free Groq key; if it’s busy, Atlas switches to the device voice. For a better device voice, download a Premium one (like Ava) in Settings › Accessibility › Spoken Content › Voices › English, then pick it under Device voice. No sound at all? Turn off Silent mode in Control Center and turn the volume up.</p>
    </form></section>
   </div></div>`;
 }
@@ -736,19 +736,22 @@ const SUGJ = ['How much did I spend this week?', 'What’s on tomorrow?', 'How m
 let voicesCache = [];
 const loadVoices = () => { try { voicesCache = (window.speechSynthesis ? speechSynthesis.getVoices() : []).filter(v => /^en/i.test(v.lang)); } catch (e) { voicesCache = []; } return voicesCache; };
 if (window.speechSynthesis) { loadVoices(); speechSynthesis.onvoiceschanged = () => { loadVoices(); if (view === 'prefs') render(); }; }
-const hiQ = x => /premium|enhanced|neural/i.test(x.name + ' ' + x.voiceURI);
-function pickVoice() { const v = loadVoices(); return v.find(x => x.name === jp.voice) || v.find(x => hiQ(x) && /en-GB/i.test(x.lang)) || v.find(hiQ) || v.find(x => /daniel/i.test(x.name)) || v.find(x => /en-GB/i.test(x.lang)) || v[0] || null; }
-const voiceOpts = () => { const v = loadVoices(), cur = pickVoice(); return v.length ? v.map(x => `<option value="${esc(x.name)}"${cur && cur.name === x.name ? ' selected' : ''}>${esc(x.name)} (${esc(x.lang)})</option>`).join('') : '<option>Default voice</option>'; };
+const vq = x => (x.name + ' ' + x.voiceURI).toLowerCase();
+function pickVoice() { const v = loadVoices(); return v.find(x => x.name === jp.voice) || v.find(x => vq(x).includes('premium')) || v.find(x => vq(x).includes('enhanced')) || v.find(x => /daniel|ava|samantha/i.test(x.name)) || v.find(x => /en-GB|en-US/i.test(x.lang)) || v[0] || null; }
+const voiceOpts = () => { const v = loadVoices().slice().sort((a, b) => (vq(b).includes('premium') ? 2 : vq(b).includes('enhanced') ? 1 : 0) - (vq(a).includes('premium') ? 2 : vq(a).includes('enhanced') ? 1 : 0)), cur = pickVoice(); return v.length ? v.map(x => `<option value="${esc(x.name)}"${cur && cur.name === x.name ? ' selected' : ''}>${esc(x.name)}${vq(x).includes('premium') && !/premium/i.test(x.name) ? ' (Premium)' : vq(x).includes('enhanced') && !/enhanced/i.test(x.name) ? ' (Enhanced)' : ''} · ${esc(x.lang)}</option>`).join('') : '<option>Default voice</option>'; };
 let unlocked = false;
 const GVOICES = [['troy', 'Troy (male)'], ['austin', 'Austin (male)'], ['daniel', 'Daniel (male)'], ['autumn', 'Autumn (female)'], ['diana', 'Diana (female)'], ['hannah', 'Hannah (female)']];
-let actx = null, curSrc = null, curAud = null, sayToken = 0, ttsWarned = false;
+let actx = null, curSrc = null, curAud = null, sayToken = 0, ttsWarned = false, aEl = null;
+const SILENT = 'data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YSADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==';
 function unlockSpeech() {
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+  try { if (!aEl) { aEl = new Audio(); aEl.setAttribute('playsinline', ''); aEl.preload = 'auto'; } if (!aEl.dataset.ok) { aEl.src = SILENT; const p = aEl.play(); if (p && p.then) p.then(() => { aEl.dataset.ok = '1'; }).catch(() => {}); } } catch (e) {}
   if (!unlocked && window.speechSynthesis) { try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) {} unlocked = true; }
   try { if (!actx) { const AC = window.AudioContext || window.webkitAudioContext; if (AC) actx = new AC(); } if (actx) { if (actx.state !== 'running') actx.resume().catch(() => {}); const b = actx.createBuffer(1, 1, 22050), s = actx.createBufferSource(); s.buffer = b; s.connect(actx.destination); s.start(0); } } catch (e) {}
 }
 function stopSpeech() {
   sayToken++;
-  try { if (curSrc) curSrc.stop(); } catch (e) {} try { if (curAud) curAud.pause(); } catch (e) {} curSrc = curAud = null;
+  try { if (curSrc) curSrc.stop(); } catch (e) {} try { if (curAud) curAud.pause(); } catch (e) {} try { if (aEl) aEl.pause(); } catch (e) {} curSrc = curAud = null;
   try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) {}
   if (jv.state === 'speaking') jvState('idle');
 }
@@ -769,8 +772,11 @@ async function ttsFetch(t) {
 function playBuf(ab, token) {
   return new Promise(async (res, rej) => {
     if (token !== sayToken) return res();
-    try { if (actx) { if (actx.state !== 'running') await actx.resume(); const buf = await actx.decodeAudioData(ab.slice(0)); if (token !== sayToken) return res(); const s = actx.createBufferSource(); s.buffer = buf; s.connect(actx.destination); s.onended = () => res(); curSrc = s; s.start(0); return; } } catch (e) {}
-    try { const a = new Audio(URL.createObjectURL(new Blob([ab], {type: 'audio/wav'}))); curAud = a; a.onended = () => res(); a.onerror = () => rej(new Error('play')); await a.play(); } catch (e) { rej(e); }
+    const url = URL.createObjectURL(new Blob([ab], {type: 'audio/wav'}));
+    const viaEl = () => new Promise((ok, no) => { const a = aEl || new Audio(); a.setAttribute('playsinline', ''); curAud = a; a.onended = () => ok(); a.onerror = () => no(new Error('play')); a.src = url; const p = a.play(); if (p && p.catch) p.catch(no); });
+    const viaCtx = async () => { if (!actx) throw new Error('play'); if (actx.state !== 'running') await actx.resume(); const b = await actx.decodeAudioData(ab.slice(0)); if (token !== sayToken) return; await new Promise(ok => { const s = actx.createBufferSource(); s.buffer = b; s.connect(actx.destination); s.onended = ok; curSrc = s; s.start(0); }); };
+    try { await viaEl(); res(); } catch (e) { try { await viaCtx(); res(); } catch (e2) { rej(new Error('play')); } }
+    finally { setTimeout(() => URL.revokeObjectURL(url), 1500); }
   });
 }
 async function sayNatural(text, token) {
@@ -785,11 +791,12 @@ async function sayNatural(text, token) {
   if (jv.state === 'speaking') jvState('idle');
 }
 function sayDevice(text, token) {
-  if (!window.speechSynthesis) return;
+  if (!window.speechSynthesis) { toast('This device has no built-in voice for web apps'); return; }
+  let started = false; setTimeout(() => { if (!started && token === sayToken) toast('No sound? Turn off Silent mode in Control Center and turn the volume up'); }, 2500);
   try {
     const u = new SpeechSynthesisUtterance(String(text).replace(/[*#_`>~]/g, '').replace(/\s+/g, ' ').trim()), v = pickVoice();
     if (v) { u.voice = v; u.lang = v.lang; } u.rate = 1;
-    u.onstart = () => { if (token === sayToken) jvState('speaking'); }; u.onend = u.onerror = () => { if (token === sayToken && jv.state === 'speaking') jvState('idle'); };
+    u.onstart = () => { started = true; if (token === sayToken) jvState('speaking'); }; u.onend = u.onerror = () => { if (token === sayToken && jv.state === 'speaking') jvState('idle'); };
     speechSynthesis.speak(u);
   } catch (e) {}
 }
@@ -799,8 +806,11 @@ function say(text, force) {
   if (jp.tts !== 'device' && jp.key && !inClaude) {
     sayNatural(text, token).catch(e => {
       if (token !== sayToken) return; const m = String(e && e.message || e);
-      if (m === 'terms' && !ttsWarned) { ttsWarned = true; jvAdd('assistant', 'To use the natural voice, Groq needs you to accept its voice terms once. Open the link below, choose the Orpheus English model and accept. I’ll use the iPhone voice until then.', {links: [{title: 'Accept Groq voice terms', url: 'https://console.groq.com/playground?model=canopylabs/orpheus-v1-english'}]}); }
-      else if (m === 'limit') toast('Natural voice limit reached – using the iPhone voice for now');
+      if (m === 'terms') { toast('The natural voice needs a one-time OK on Groq – the link is in Atlas'); if (!ttsWarned) { ttsWarned = true; jv.msgs.push({role: 'assistant', text: 'To use the natural voice, Groq needs you to accept its voice terms once. Open the link below, choose the Orpheus English model and accept. I’ll use the device voice until then.', links: [{title: 'Accept Groq voice terms', url: 'https://console.groq.com/playground?model=canopylabs/orpheus-v1-english'}], acts: []}); if (view === 'atlas') render(); } }
+      else if (m === 'limit') toast('Natural voice limit reached – using the device voice for now');
+      else if (m === 'key') toast('Groq didn’t accept your key for the voice – using the device voice');
+      else if (m === 'play') toast('Couldn’t play the natural voice here – using the device voice');
+      else toast('Natural voice unavailable (' + m + ') – using the device voice');
       sayDevice(text, token);
     });
     return;
